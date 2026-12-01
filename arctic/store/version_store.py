@@ -284,6 +284,8 @@ class VersionStore(object):
                 by_symbol = {}
                 for version in self._versions.find(query, projection=projection,
                                                    sort=[('symbol', pymongo.ASCENDING), ('version', pymongo.DESCENDING)]):
+                    if latest_only and version['symbol'] in by_symbol:
+                        continue
                     by_symbol.setdefault(version['symbol'], []).append(version)
                 grouped = [by_symbol.get(symbol, []) for symbol in batch]
             for symbol_versions in grouped:
