@@ -1981,3 +1981,14 @@ def test_list_versions_batches_keep_symbol_order(library):
         assert [(x['symbol'], x['version']) for x in library.list_versions(latest_only=True)] == \
             [('A', 4), ('B', 3), ('C', 3), ('D', 3)]
         assert [x['version'] for x in library.list_versions(snapshot='snap') if x['symbol'] == 'A'] == [3]
+    with patch.object(version_store, 'LIST_VERSIONS_BATCH_BYTES', 2):
+        for kwargs in [{}, {'latest_only': True}, {'snapshot': 'snap'}]:
+            assert library.list_versions(**kwargs) == per_symbol(**kwargs)
+
+
+def test_symbol_batches_bounded_by_count_and_bytes():
+    with patch.object(version_store, 'LIST_VERSIONS_BATCH_SIZE', 3), \
+            patch.object(version_store, 'LIST_VERSIONS_BATCH_BYTES', 5):
+        assert list(version_store._symbol_batches(['a', 'b', 'c', 'd', 'eeeeee', 'ff', 'gggg'])) == \
+            [['a', 'b', 'c'], ['d'], ['eeeeee'], ['ff'], ['gggg']]
+    assert list(version_store._symbol_batches([])) == []

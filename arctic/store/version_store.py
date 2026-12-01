@@ -24,6 +24,21 @@ _TYPE_HANDLERS = []
 ARCTIC_VERSION = None
 ARCTIC_VERSION_NUMERICAL = None
 LIST_VERSIONS_BATCH_SIZE = 1000
+LIST_VERSIONS_BATCH_BYTES = 4 * 1024 * 1024
+
+
+def _symbol_batches(symbols):
+    # Bounded by count and by total name length so the $in query stays well under the BSON limit.
+    batch, size = [], 0
+    for symbol in symbols:
+        n = len(str(symbol).encode('utf-8'))
+        if batch and (len(batch) >= LIST_VERSIONS_BATCH_SIZE or size + n > LIST_VERSIONS_BATCH_BYTES):
+            yield batch
+            batch, size = [], 0
+        batch.append(symbol)
+        size += n
+    if batch:
+        yield batch
 
 
 def register_version(version, numerical):
@@ -274,8 +289,7 @@ class VersionStore(object):
         projection = ['symbol', 'version', 'parent', 'metadata.deleted']
         # One query per batch of symbols rather than one per symbol; results are
         # regrouped so the output keeps the order of `symbols`, newest version first.
-        for i in range(0, len(symbols), LIST_VERSIONS_BATCH_SIZE):
-            batch = symbols[i:i + LIST_VERSIONS_BATCH_SIZE]
+        for batch in _symbol_batches(symbols):
             if len(batch) == 1:
                 query['symbol'] = batch[0]
                 grouped = [self._versions.find(query, projection=projection, sort=[('version', -1)])]
