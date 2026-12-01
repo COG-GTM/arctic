@@ -23,6 +23,22 @@ VERSION_STORE_TYPE = 'VersionStore'
 _TYPE_HANDLERS = []
 ARCTIC_VERSION = None
 ARCTIC_VERSION_NUMERICAL = None
+LIST_VERSIONS_BATCH_SIZE = 1000
+LIST_VERSIONS_BATCH_BYTES = 4 * 1024 * 1024
+
+
+def _symbol_batches(symbols):
+    # Bounded by count and by total name length so the $in query stays well under the BSON limit.
+    batch, size = [], 0
+    for symbol in symbols:
+        n = len(str(symbol).encode('utf-8'))
+        if batch and (len(batch) >= LIST_VERSIONS_BATCH_SIZE or size + n > LIST_VERSIONS_BATCH_BYTES):
+            yield batch
+            batch, size = [], 0
+        batch.append(symbol)
+        size += n
+    if batch:
+        yield batch
 
 
 def register_version(version, numerical):
@@ -270,19 +286,32 @@ class VersionStore(object):
 
         versions = []
         snapshots = {ss.get('_id'): ss.get('name') for ss in self._snapshots.find()}
-        for symbol in symbols:
-            query['symbol'] = symbol
-            seen_symbols = set()
-            for version in self._versions.find(query, projection=['symbol', 'version', 'parent', 'metadata.deleted'], sort=[('version', -1)]):
-                if latest_only and version['symbol'] in seen_symbols:
-                    continue
-                seen_symbols.add(version['symbol'])
-                meta = version.get('metadata')
-                versions.append({'symbol': version['symbol'], 'version': version['version'],
-                                 'deleted': meta.get('deleted', False) if meta else False,
-                                 # We return offset-aware datetimes in Local Time.
-                                 'date': ms_to_datetime(datetime_to_ms(version['_id'].generation_time)),
-                                 'snapshots': [snapshots[s] for s in version.get('parent', []) if s in snapshots]})
+        projection = ['symbol', 'version', 'parent', 'metadata.deleted']
+        # One query per batch of symbols rather than one per symbol; results are
+        # regrouped so the output keeps the order of `symbols`, newest version first.
+        for batch in _symbol_batches(symbols):
+            if len(batch) == 1:
+                query['symbol'] = batch[0]
+                grouped = [self._versions.find(query, projection=projection, sort=[('version', -1)])]
+            else:
+                query['symbol'] = {'$in': batch}
+                by_symbol = {}
+                for version in self._versions.find(query, projection=projection,
+                                                   sort=[('symbol', pymongo.ASCENDING), ('version', pymongo.DESCENDING)]):
+                    if latest_only and version['symbol'] in by_symbol:
+                        continue
+                    by_symbol.setdefault(version['symbol'], []).append(version)
+                grouped = [by_symbol.get(symbol, []) for symbol in batch]
+            for symbol_versions in grouped:
+                for n, version in enumerate(symbol_versions):
+                    if latest_only and n:
+                        break
+                    meta = version.get('metadata')
+                    versions.append({'symbol': version['symbol'], 'version': version['version'],
+                                     'deleted': meta.get('deleted', False) if meta else False,
+                                     # We return offset-aware datetimes in Local Time.
+                                     'date': ms_to_datetime(datetime_to_ms(version['_id'].generation_time)),
+                                     'snapshots': [snapshots[s] for s in version.get('parent', []) if s in snapshots]})
         return versions
 
     def _find_snapshots(self, parent_ids):

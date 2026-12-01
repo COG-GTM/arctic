@@ -1960,3 +1960,35 @@ def test_prune_crossref_fwpointer_configs(library, first_write_cfg, second_write
     library.delete(symbol)
     assert mongo_count(library._versions, {'symbol': symbol}) == 0
     assert mongo_count(library._collection, {'symbol': symbol}) == 0
+
+
+def test_list_versions_batches_keep_symbol_order(library):
+    for sym in ['D', 'B', 'E', 'A', 'C']:
+        for v in range(3):
+            library.write(sym, {'v': v})
+    library.snapshot('snap')
+    library.write('A', {'v': 3})
+    library.delete('E')
+
+    def per_symbol(**kwargs):
+        symbols = library.list_symbols(snapshot=kwargs.get('snapshot'))
+        return [v for s in symbols for v in library.list_versions(s, **kwargs)]
+
+    with patch.object(version_store, 'LIST_VERSIONS_BATCH_SIZE', 2):
+        for kwargs in [{}, {'latest_only': True}, {'snapshot': 'snap'}, {'snapshot': 'snap', 'latest_only': True}]:
+            versions = library.list_versions(**kwargs)
+            assert versions == per_symbol(**kwargs)
+        assert [(x['symbol'], x['version']) for x in library.list_versions(latest_only=True)] == \
+            [('A', 4), ('B', 3), ('C', 3), ('D', 3)]
+        assert [x['version'] for x in library.list_versions(snapshot='snap') if x['symbol'] == 'A'] == [3]
+    with patch.object(version_store, 'LIST_VERSIONS_BATCH_BYTES', 2):
+        for kwargs in [{}, {'latest_only': True}, {'snapshot': 'snap'}]:
+            assert library.list_versions(**kwargs) == per_symbol(**kwargs)
+
+
+def test_symbol_batches_bounded_by_count_and_bytes():
+    with patch.object(version_store, 'LIST_VERSIONS_BATCH_SIZE', 3), \
+            patch.object(version_store, 'LIST_VERSIONS_BATCH_BYTES', 5):
+        assert list(version_store._symbol_batches(['a', 'b', 'c', 'd', 'eeeeee', 'ff', 'gggg'])) == \
+            [['a', 'b', 'c'], ['d'], ['eeeeee'], ['ff'], ['gggg']]
+    assert list(version_store._symbol_batches([])) == []
